@@ -30,6 +30,7 @@ Reserve budget to comply with the spec and prevent budget overrun
 Scan the queue for any job that fits. 
 It runs, there is no bugs! need to read step by step to understand the code
 compare to 'client.md' 
+noticed that highest job is the first it there a way to make this more efficient? 
 
 
 ## Step 3) Discourse
