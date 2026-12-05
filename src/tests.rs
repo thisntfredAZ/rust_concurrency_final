@@ -328,6 +328,17 @@ fn policy_skips_blocking_jobs() {
             duration_ms: 100, 
             cpu_cost: 35,
         },
+        arrived_at: Duration::ZERO,
+    });
+
+    //low cost jobs arrives second
+    policy.push(WaitingTask {
+        task: Task {
+            id: 2, 
+            kind: TaskKind::Io, 
+            duration_ms: 50, 
+            cpu_cost: 10,
+        },
         arrived_at: Duration::from_millis(1),
     });
 
@@ -412,14 +423,23 @@ fn manager_survies_quiet_periods() {
 
 #[test]
 fn peak_cpu_never_exceeds_budget() {
-    //run a mixed workload and verify the invariant
-    let workload = workload::generate_workload(); 
-    let result = engine::run_workload(workload, Solution::default()).unwrap();
+    let tasks: VecDeque<_> = (1..=10)
+    .map(|id| Task {
+        id, 
+        kind: TaskKind::Cpu, 
+        duration_ms: 20, 
+        cpu_cost: 35, 
+    })
+    .collect(); 
 
+    let arrivals = vec![Duration::ZERO; 10]; 
+    let result = run_tasks_at(tasks, arrivals); 
+
+    assert_eq!(result.counters.completed, 10); 
     assert!(
         result.counters.peak_cpu <= CPU_BUDGET, 
         "peak_cpu {} exceeded budget {}", 
         result.counters.peak_cpu, 
         CPU_BUDGET
-    ); 
+    );
 }
