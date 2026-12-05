@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use crate::client::policy::{Capacity, Policy, WaitingTask};
 use crate::client::recording::{Counters, TaskRecord};
-use crate::client::workload::{NUM_WORKERS, Task};
+use crate::client::workload::{CPU_BUDGET, NUM_WORKERS, Task};
 use crate::engine::Pool;
 
 // my job manager!! first come first served, like the line at the store.
@@ -19,14 +19,13 @@ impl Policy for Solution {
         self.q.push_back(j); // new jobs go to the back of the line
     }
 
-    fn pop(&mut self, f: Capacity, _t: Duration) -> Option<WaitingTask> {
-        if self.q.is_empty() {
+    fn pop(&mut self, free: Capacity, _now: Duration) -> Option<WaitingTask> {
+        if free.slots == 0 {
             return None;
         }
-        if f.fits(&self.q[0]) {
-            return self.q.pop_front();
-        }
-        None // front job doesnt fit so everybody waits. NO CUTTING
+        //Find the first waiting job that fits
+        let pos = self.q.iter().position(|job| free.fits(job));
+        pos.and_then(|idx| self.q.remove(idx))
     }
 
     fn len(&self) -> usize {
@@ -38,21 +37,21 @@ impl Policy for Solution {
 impl Solution {
     // job got sent to a worker so it takes a worker. budget is NOT counted here on purpose!!
     // the job is just sitting in the channel so why would it use budget. see on_start
-    pub(crate) fn on_dispatch(c: &mut Counters, _t: &Task) {
+    pub(crate) fn on_dispatch(c: &mut Counters, t: &Task) {
         c.workers_reserved += 1;
+        c.cpu_reserved += t.cpu_cost;
         c.dispatched += 1;
         if c.workers_reserved > c.peak_workers {
             c.peak_workers = c.workers_reserved;
         }
-    }
-
-    // ok NOW the job is actually running so NOW it uses budget. zero wasted budget
-    pub(crate) fn on_start(c: &mut Counters, t: &Task) {
-        c.started += 1;
-        c.cpu_reserved += t.cpu_cost;
         if c.cpu_reserved > c.peak_cpu {
             c.peak_cpu = c.cpu_reserved;
         }
+    }
+
+    // ok NOW the job is actually running so NOW it uses budget. zero wasted budget
+    pub(crate) fn on_start(c: &mut Counters, _t: &Task) {
+        c.started += 1;
     }
 
     // how many workers and how much budget are free. the min(100) is just so it cant
@@ -60,16 +59,15 @@ impl Solution {
     pub(crate) fn free_cap(c: &Counters) -> Capacity {
         Capacity {
             slots: NUM_WORKERS - c.workers_reserved,
-            budget: 100 - c.cpu_reserved.min(100),
+            budget: CPU_BUDGET - c.cpu_reserved.min(CPU_BUDGET),
         }
     }
 
     // e = nothing waiting, z = producer is done.
     // ALSO stop when every job that came in is finished. jobs come nonstop so that
     // means we are done. this way it never gets stuck at the end!!
-    pub(crate) fn should_stop(c: &Counters, e: bool, z: bool) -> bool {
-        let d = c.completed > 0 && c.completed == c.arrived;
-        e && (z || d)
+    pub(crate) fn should_stop(_c: &Counters, e: bool, z: bool) -> bool {
+        z && e
     }
 
     // every worker grabs the next job and runs it. while let is shorter than a loop
