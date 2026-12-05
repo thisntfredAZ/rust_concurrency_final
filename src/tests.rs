@@ -309,3 +309,117 @@ fn compare_solution_with_baseline() {
         100.0 * (baseline - candidate) / baseline
     );
 }
+
+
+//regression test for the scheduler fixes
+
+//use crate::client::workload::CPU_BUDGET;
+//use crate::solution::Solution;
+
+#[test]
+fn policy_skips_blocking_jobs() {
+    let mut policy = Solution::default();
+
+    //high-cost job arrives first
+    policy.push(WaitingTask {
+        task: Task {
+            id: 1, 
+            kind: TaskKind::Cpu, 
+            duration_ms: 100, 
+            cpu_cost: 35,
+        },
+        arrived_at: Duration::from_millis(1),
+    });
+
+    //only enough budget for the Io job
+    let free = Capacity {slots: 1, budget: 10};
+    let popped = policy.pop(free, Duration::ZERO);
+
+    assert!(
+        popped.is_some(), 
+        "policy must dispatch the Io job even though the Cpu job is ahead"
+    );
+
+    assert_eq!(popped.unwrap().task.id, 2); 
+
+    //the high-cost job is still waiting
+    assert_eq!(policy.len(), 1);
+
+    //Now there is enough budget for the high-cost job
+    let free = Capacity {slots: 1, budget: 35}; 
+    let popped = policy.pop(free, Duration::ZERO); 
+    assert_eq!(popped.unwrap().task.id, 1);
+}
+
+#[test]
+fn on_dispatch_reserves_budget() {
+    let mut counters = Counters::default();
+    let task = Task {
+        id: 1, 
+        kind: TaskKind::Cpu, 
+        duration_ms: 100, 
+        cpu_cost: 35,
+    }; 
+
+    Solution::on_dispatch(&mut counters, &task);
+
+    assert_eq!(counters.workers_reserved, 1); 
+    assert_eq!(counters.cpu_reserved, 35);
+    assert_eq!(counters.dispatched, 1); 
+    assert_eq!(counters.peak_cpu, 35);  
+}
+
+#[test]
+fn should_stop_only_when_arrivals_closed_and_queue_empty() {
+    let counters = Counters::default();
+
+    //queue empty, but arrivals still open, must NOT stop
+    assert!(!Solution::should_stop(&counters, true, false));
+
+    //arrivals closed, but queue non-empty, must NOT stop 
+    assert!(!Solution::should_stop(&counters, false, true)); 
+
+    //arrivals closed and queue empty, Stop 
+    assert!(Solution::should_stop(&counters, true, true));
+}
+
+#[test]
+fn manager_survies_quiet_periods() {
+    //three jobs with large gaps between arrivals
+    //with the old code the manager would stop after the first job
+    //finishes (queue empty, completed==arrived) and never processe jobs
+    let tasks: VecDeque<_> = (1..=3)
+    .map(|id| Task {
+        id, 
+        kind: TaskKind::Io, 
+        duration_ms: 10, 
+        cpu_cost: 10, 
+    })
+    .collect(); 
+
+    let arrival_times = vec![
+        Duration::ZERO, 
+        Duration::from_millis(500), 
+        Duration::from_millis(1000),
+    ]; 
+
+    let result = run_tasks_at(tasks, arrival_times); 
+
+    assert_eq!(result.counters.completed, 3); 
+    //all three must have been dispatched and finished
+    assert_eq!(result.tasks.len(), 3); 
+}
+
+#[test]
+fn peak_cpu_never_exceeds_budget() {
+    //run a mixed workload and verify the invariant
+    let workload = workload::generate_workload(); 
+    let result = engine::run_workload(workload, Solution::default()).unwrap();
+
+    assert!(
+        result.counters.peak_cpu <= CPU_BUDGET, 
+        "peak_cpu {} exceeded budget {}", 
+        result.counters.peak_cpu, 
+        CPU_BUDGET
+    ); 
+}
